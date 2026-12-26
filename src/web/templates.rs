@@ -585,10 +585,13 @@ pub struct RecipeTemplate {
 impl FamilyPageTemplate {
     /// Where the recipe is, at the size this page shows (a static site has no sizes).
     pub fn recipe_href(&self) -> String {
+        // The name goes into the address as it is written on disk, so a `#` or a `?` in it
+        // is encoded, as the recipe's own links do.
+        let path = crate::util::encode_url_path(&self.recipe_path);
         if self.static_mode {
-            format!("{}/recipe/{}.html", self.prefix, self.recipe_path)
+            format!("{}/recipe/{path}.html", self.prefix)
         } else {
-            format!("{}/recipe/{}{}", self.prefix, self.recipe_path, self.query)
+            format!("{}/recipe/{path}{}", self.prefix, self.query)
         }
     }
 }
@@ -596,17 +599,14 @@ impl FamilyPageTemplate {
 impl RecipeTemplate {
     /// Where the page of a family of this recipe is, at the size this page shows.
     pub fn family_href(&self, link: &FamilyLink) -> String {
+        let path = crate::util::encode_url_path(&self.recipe_path);
         if self.static_mode {
-            format!(
-                "{}/detail/{}/{}.html",
-                self.prefix, link.family, self.recipe_path
-            )
+            format!("{}/detail/{}/{path}.html", self.prefix, link.family)
         } else {
             format!(
-                "{}/detail/{}/{}{}",
+                "{}/detail/{}/{path}{}",
                 self.prefix,
                 link.family,
-                self.recipe_path,
                 self.page_query()
             )
         }
@@ -1274,6 +1274,9 @@ pub struct FamilyLink {
     pub family: String,
     /// The name of the family, translated: what a screen reader says before the figures.
     pub title: String,
+    /// Whether the page uses the recipe's `weight:` (a column per 100 g): the recipe page then
+    /// leaves the weight out of its pills, and shows it when the page does not use it.
+    pub uses_weight: bool,
     /// The energy of one serving, in kcal.
     pub kcal: Option<String>,
     /// The donut, when carbohydrates, fat and proteins are all given.

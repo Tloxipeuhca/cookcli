@@ -1436,7 +1436,7 @@
     @media (max-width: 40rem) {
         .nutri-top { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .75rem 1rem; align-items: center; }
         .nutri-side, .nutri-cols { display: contents; }
-        .nutri-cards, .nutri-legend, .nutri-foot { grid-column: 1 / -1; }
+        .nutri-cards, .nutri-legend, .nutri-foot, .nutri-notes { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
         .nutri-ring { width: 5.75rem; height: 5.75rem; }
         .nutri-ring-mid b { font-size: 1.3rem; }
         .nutri-macros > :is(li, div) { gap: .625rem; }
