@@ -293,3 +293,99 @@ test.describe('Nutrition dashboard', () => {
     }
   }
 });
+
+// The page on a phone and with the keyboard: what a reviewer found on a touch screen.
+test.describe('Nutrition page on a phone and with the keyboard', () => {
+  test.use({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+  let name: string;
+
+  test.beforeEach(async ({ request }, testInfo) => {
+    name = `E2E Nutrition touch ${testInfo.workerIndex}-${Date.now()}`;
+    const response = await request.put(`/api/recipes/${encodeURIComponent(name)}.cook`, {
+      data: `---
+servings: 2
+weight: 600g
+nutrition:
+  calories: 400
+  fatContent: 20
+  carbohydrateContent: 40
+  proteinContent: 15
+  vitaminD: 12
+  servingSize: "1 large bowl with about two ladles of soup"
+---
+
+Mix the @flour{100%g}.
+`,
+      headers: { 'content-type': 'text/plain' },
+    });
+    expect(response.ok()).toBeTruthy();
+  });
+
+  test.afterEach(async ({ request }) => {
+    await request.delete(`/api/recipes/${encodeURIComponent(name)}.cook`);
+  });
+
+  test('a tap opens the bubble of a card, the next tap closes it', async ({ page }) => {
+    await page.goto(`/detail/nutrition/${encodeURIComponent(name)}.cook`);
+    const bubble = page.locator('#nutrition-tip');
+    const head = page.locator('.nutri-card[data-key] .nutri-card-head').first();
+    await head.tap();
+    await expect(bubble).toBeVisible();
+    // it stays: the tap that opened it did not close it as well
+    await page.waitForTimeout(300);
+    await expect(bubble).toBeVisible();
+    await head.tap();
+    await expect(bubble).toBeHidden();
+  });
+
+  test('a tap on a slice of the donut shows its bubble and keeps it', async ({ page }) => {
+    await page.goto(`/detail/nutrition/${encodeURIComponent(name)}.cook`);
+    const bubble = page.locator('#nutrition-tip');
+    // a tap on the stroke of the ring, at its right-hand side (the carbohydrates' arc starts at
+    // the top and runs clockwise): the middle of the circle's box is empty
+    const ring = (await page.locator('svg:has(.nutri-arc)').first().boundingBox())!;
+    await page.touchscreen.tap(ring.x + ring.width / 2 + (15.9155 / 36) * ring.width, ring.y + ring.height / 2);
+    await expect(bubble).toBeVisible();
+    await page.waitForTimeout(300);
+    await expect(bubble).toBeVisible();
+    // a tap elsewhere closes it
+    await page.locator('h1, .nutri-ring-mid').first().tap();
+    await expect(bubble).toBeHidden();
+  });
+
+  test('a text field of the nutrition does not widen the page', async ({ page }) => {
+    await page.goto(`/detail/nutrition/${encodeURIComponent(name)}.cook`);
+    await expect(page.locator('.nutri-notes')).toBeVisible();
+    const width = await page.evaluate(() => ({
+      page: document.documentElement.scrollWidth,
+      screen: document.documentElement.clientWidth,
+    }));
+    expect(width.page).toBeLessThanOrEqual(width.screen);
+    const macros = await page.locator('.nutri-macros').first().boundingBox();
+    expect(macros!.width).toBeGreaterThan(80);
+  });
+
+  test('the bubble of a row follows the keyboard when focus scrolls the page', async ({ browser, baseURL }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 420 }, baseURL });
+    const page = await context.newPage();
+    await page.goto(`/detail/nutrition/${encodeURIComponent(name)}.cook`);
+    const bubble = page.locator('#nutrition-tip');
+    let seen = 0;
+    for (let i = 0; i < 60; i++) {
+      await page.keyboard.press('Tab');
+      // the scroll event comes a frame after the focus
+      await page.evaluate(
+        () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+      const onTip = await page.evaluate(() =>
+        !!document.activeElement?.matches('.nutri-card[data-key], #nutrition-table tbody tr[data-key]'),
+      );
+      if (onTip) {
+        seen += 1;
+        await expect(bubble, `Tab ${i + 1}`).toBeVisible();
+      }
+    }
+    expect(seen).toBeGreaterThan(3);
+    await context.close();
+  });
+});

@@ -585,7 +585,7 @@ pub fn build_family_page(
     } = input;
 
     if !crate::util::is_safe_relative_path(recipe_path) {
-        anyhow::bail!("Invalid path: {recipe_path}");
+        return Err(PathError::Invalid(format!("Invalid path: {recipe_path}")).into());
     }
     let recipe_path_buf = Utf8PathBuf::from(recipe_path);
     let not_found = || {
@@ -1267,6 +1267,28 @@ pub fn build_recipe_template(input: RecipeBuildInput<'_>) -> Result<RecipeBuildO
                 .and_then(value_to_text)
         };
 
+        // The servings the nutrition was written for and the ones shown, when
+        // the recipe declares a whole number of servings.
+        let nutrition_servings = servings.as_ref().map(|s| (f64::from(s.base), s.chosen));
+        let panels = crate::web::family_renderers::build_family_panels(
+            recipe.metadata.map_filtered(),
+            &crate::web::family_renderers::PanelContext {
+                lang: &lang,
+                servings: nutrition_servings,
+                weight: recipe.metadata.get("weight"),
+                standard: features.standard(),
+                essential: features.nutrition_essential,
+            },
+        );
+        // The weight feeds the nutrition page's per-100 g column; as a pill of its own it only
+        // adds noise there. A nutrition that is a list or a text has no such column, and
+        // then the weight is shown.
+        let weight_is_used = panels.iter().any(|panel| match panel {
+            FamilyPanel::Link(link) => link.uses_weight,
+            FamilyPanel::Nutrition(panel) => panel.has_100g,
+            _ => false,
+        });
+
         let mut custom_metadata = Vec::new();
         for (key, value) in recipe.metadata.map_filtered() {
             if let Some(key_str) = key.as_str() {
@@ -1276,9 +1298,7 @@ pub fn build_recipe_template(input: RecipeBuildInput<'_>) -> Result<RecipeBuildO
                 {
                     continue;
                 }
-                // The weight feeds the nutrition panel's per-100 g column; as a
-                // pill of its own it only adds noise.
-                if key_str == "weight" && recipe.metadata.get("nutrition").is_some() {
+                if key_str == "weight" && weight_is_used {
                     continue;
                 }
                 // A key prefixed with "." is hidden from the recipe page.
@@ -1294,19 +1314,6 @@ pub fn build_recipe_template(input: RecipeBuildInput<'_>) -> Result<RecipeBuildO
         }
 
         let (source, source_url) = source_metadata(|key| recipe.metadata.get(key));
-        // The servings the nutrition was written for and the ones shown, when
-        // the recipe declares a whole number of servings.
-        let nutrition_servings = servings.as_ref().map(|s| (f64::from(s.base), s.chosen));
-        let panels = crate::web::family_renderers::build_family_panels(
-            recipe.metadata.map_filtered(),
-            &crate::web::family_renderers::PanelContext {
-                lang: &lang,
-                servings: nutrition_servings,
-                weight: recipe.metadata.get("weight"),
-                standard: features.standard(),
-                essential: features.nutrition_essential,
-            },
-        );
 
         Some(RecipeMetadata {
             // The stepper's value rather than the metadata: `scale` rounds
