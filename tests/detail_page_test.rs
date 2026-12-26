@@ -25,6 +25,20 @@ fn write_fixture(recipes: &Path) {
              carbohydrateContent: 30\n  proteinContent: 20\n  saturatedFatContent: 6.2\n",
         ),
         ("Plain.cook", "servings: 2\n"),
+        // a weight, and a nutrition that is no table: nothing uses the weight, so it stays
+        (
+            "Words.cook",
+            "servings: 2\nweight: 900g\nnutrition: low fat\n",
+        ),
+        (
+            "Listed.cook",
+            "servings: 2\nweight: 900g\nnutrition:\n  - 258%kcal\n",
+        ),
+        // a name with characters that end a path in a URL
+        (
+            "Soup #2.cook",
+            "servings: 2\nweight: 720g\nnutrition:\n  calories: 300\n  fatContent: 10\n",
+        ),
     ] {
         std::fs::write(
             recipes.join(file),
@@ -238,4 +252,36 @@ fn the_static_site_has_the_same_pages() {
         "{recipe}"
     );
     assert!(!recipe.contains(r#"id="nutrition-table""#));
+}
+
+#[tokio::test]
+async fn the_weight_goes_when_the_page_uses_it_and_stays_when_it_does_not() {
+    let server = start_server(&[]).await;
+    // Soup has a table: the weight is its 100 g column, not a pill
+    let (_, soup) = get(&server, "/recipe/Mains/Soup").await;
+    assert!(!soup.contains("720"), "{soup}");
+    // a nutrition written as words or as a list has no such column: the weight is shown
+    for recipe in ["Words", "Listed"] {
+        let (status, page) = get(&server, &format!("/recipe/{recipe}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            page.contains("900"),
+            "{recipe}: the weight is missing\n{page}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_link_to_the_page_survives_a_hash_or_a_question_mark_in_the_name() {
+    let server = start_server(&[]).await;
+    let (status, recipe) = get(&server, "/recipe/Soup%20%232").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        recipe.contains(r#"href="/detail/nutrition/Soup%20%232""#),
+        "{recipe}"
+    );
+    let (status, page) = get(&server, "/detail/nutrition/Soup%20%232").await;
+    assert_eq!(status, StatusCode::OK);
+    // and so does the way back
+    assert!(page.contains(r#"href="/recipe/Soup%20%232""#), "{page}");
 }

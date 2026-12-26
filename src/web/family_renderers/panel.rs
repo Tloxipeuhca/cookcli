@@ -299,14 +299,34 @@ fn slices(standard: &Standard) -> Vec<(&'static str, &str)> {
 }
 
 /// The energy of one serving in kcal: the `kcal` value, or worked out from
-/// the macros when they are all given.
+/// the macros when they are all given. The fibre, once taken out of the
+/// carbohydrates, and the polyols, which a standard counts for less than the
+/// other carbohydrates, are counted with the factor the standard gives them.
 fn energy_per_serving(entries: &[Entry<'_>], standard: &Standard) -> Option<f64> {
     amount_of(entries, "calories").or_else(|| {
         let carbs = amount_of(entries, "carbohydrateContent")?;
         let fat = amount_of(entries, "fatContent")?;
         let proteins = amount_of(entries, "proteinContent")?;
+        let grams_of = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e.canon() == Some(name) && e.unit == "g")
+                .map(|e| e.per_serving)
+        };
+        let factor = |key: &str| standard.energy_factors.get(key).map(|f| f.kcal);
+        // Only what the standard gives a factor for: nothing is guessed.
+        let (polyols, polyols_kcal) = match (grams_of("polyols"), factor("polyols")) {
+            (Some(grams), Some(kcal)) => (grams.min(carbs), kcal),
+            _ => (0.0, 0.0),
+        };
+        let fibre = match (standard.conventions.fibre_in_carbohydrate, factor("fibre")) {
+            (false, Some(kcal)) => grams_of("fiberContent").unwrap_or(0.0) * kcal,
+            _ => 0.0,
+        };
         Some(
-            carbs * kcal_per_gram(standard, "carb")
+            (carbs - polyols) * kcal_per_gram(standard, "carb")
+                + polyols * polyols_kcal
+                + fibre
                 + fat * kcal_per_gram(standard, "fat")
                 + proteins * kcal_per_gram(standard, "prot"),
         )
@@ -821,12 +841,20 @@ fn well_present(layout: &Layout<'_>, renderer: &NutritionRenderer) -> Option<Wel
                 &entry.unit,
             )?;
             let share = standard.share_of(canon, entry.per_serving, &entry.unit)?;
+            // The figure the rule is applied to, next to the rule that names its basis: one
+            // serving, or 100 g (one serving when the recipe has no weight).
+            let shown = match standard.significant_amount.basis.as_str() {
+                "per-serving" => entry.per_serving,
+                _ => layout
+                    .per_100g(entry.per_serving)
+                    .unwrap_or(entry.per_serving),
+            };
             Some((
                 share,
                 NutrientCard {
                     icon: renderer.mapping_icon(entry.field).map(str::to_string),
                     label: capitalize(&layout.label_of(entry)),
-                    value: layout.text(entry, entry.per_serving * layout.chosen),
+                    value: layout.text(entry, shown),
                     level: "claim".to_string(),
                     word: None,
                     group: "other".to_string(),
@@ -1387,6 +1415,7 @@ pub fn link_of(family: &str, panel: &NutritionPanel, lang: &LanguageIdentifier) 
     FamilyLink {
         family: family.to_lowercase(),
         title: panel.title.clone(),
+        uses_weight: panel.has_100g,
         kcal: panel.kcal_per_serving.clone().or(panel.kcal_total.clone()),
         ring: panel.ring.clone(),
         level: level.to_string(),
@@ -2177,5 +2206,51 @@ sodiumContent: 560";
         assert!(chip.status.is_none());
         assert_eq!(chip.kcal.as_deref(), Some("300"));
         assert_eq!(chip.header, "per serving");
+    }
+
+    #[test]
+    fn the_energy_worked_out_counts_the_fibre_the_standard_holds_apart() {
+        // no calories given: 58 g carbohydrates of which 14.5 g fibre, 36 g fat, 38 g proteins.
+        // The EU takes the fibre out of the carbohydrates and counts it at 2 kcal a gram.
+        let recipe =
+            "carbohydrateContent: 58\nfiberContent: 14.5\nfatContent: 36\nproteinContent: 38";
+        let kcal = |which: &str| {
+            panel(recipe, None, Some((1.0, 1.0)), which)
+                .kcal_per_serving
+                .unwrap()
+        };
+        // 43.5 x 4 + 14.5 x 2 + 36 x 9 + 38 x 4
+        assert_eq!(kcal("eu"), "679");
+        // the US keeps the fibre in the carbohydrates and gives it no factor of its own
+        assert_eq!(kcal("us"), "708");
+    }
+
+    #[test]
+    fn the_energy_worked_out_counts_polyols_at_their_own_factor() {
+        // 50 g carbohydrates of which 10 g polyols: 40 x 4 + 10 x 2.4
+        let p = panel(
+            "carbohydrateContent: 50\npolyols: 10\nfatContent: 0\nproteinContent: 0",
+            None,
+            Some((1.0, 1.0)),
+            "eu",
+        );
+        assert_eq!(p.kcal_per_serving.as_deref(), Some("184"));
+    }
+
+    #[test]
+    fn a_well_present_tile_shows_the_figure_the_rule_is_applied_to() {
+        // 12 micrograms of vitamin D in a serving of 300 g, shown for 8 servings: the EU's rule is
+        // per 100 g, so the tile says 4, not the 96 of the whole page
+        let p = panel("vitaminD: 12", Some("600g"), Some((2.0, 8.0)), "eu");
+        let tile = &p.well_present.expect("vitamin D is well present").tiles[0];
+        assert!(
+            tile.value.starts_with('4') && !tile.value.contains("96"),
+            "{}",
+            tile.value
+        );
+        // under a rule per serving, the figure is that of one serving
+        let p = panel("vitaminD: 12", None, Some((2.0, 8.0)), "us");
+        let tile = &p.well_present.expect("vitamin D is well present").tiles[0];
+        assert!(tile.value.starts_with("12"), "{}", tile.value);
     }
 }

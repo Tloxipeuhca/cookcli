@@ -206,6 +206,28 @@
             p.appendChild(document.createTextNode(text));
             parent.appendChild(p);
         }
+        // What the reader last used: a touch screen sends a mouseover and a focus before its click,
+        // and those must not open what the tap is about to toggle.
+        // A press tells the kind of pointer; a mouse that has really moved tells it is back. A page
+        // that scrolls under a mouse that stays still sends pointer events too, with no movement:
+        // those say nothing about the reader.
+        var lastInput = 'mouse';
+        document.addEventListener('pointerdown', function (e) {
+            lastInput = e.pointerType === 'touch' ? 'touch' : 'mouse';
+        }, true);
+        document.addEventListener('pointermove', function (e) {
+            if (e.pointerType === 'mouse' && (e.movementX || e.movementY)) lastInput = 'mouse';
+        }, true);
+        function touching() { return lastInput === 'touch'; }
+        // the bubble goes above the card or the row, or below it when there is no room above
+        function placeTip(el) {
+            var r = el.getBoundingClientRect(), w = tipBox.offsetWidth, h = tipBox.offsetHeight, vw = document.documentElement.clientWidth;
+            var left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), vw - w - 8);
+            var top = r.top - h - 8;
+            if (top < 8) top = r.bottom + 8;
+            tipBox.style.left = left + 'px';
+            tipBox.style.top = top + 'px';
+        }
         function showTip(el) {
             var data = tipData.tips[el.getAttribute('data-key')];
             if (!data) return;
@@ -224,12 +246,7 @@
             line(tipBox, 'nutri-tip-src', data.source);
             tipBox.hidden = false;
             el.setAttribute('aria-describedby', 'nutrition-tip');
-            var r = el.getBoundingClientRect(), w = tipBox.offsetWidth, h = tipBox.offsetHeight, vw = document.documentElement.clientWidth;
-            var left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), vw - w - 8);
-            var top = r.top - h - 8;
-            if (top < 8) top = r.bottom + 8;
-            tipBox.style.left = left + 'px';
-            tipBox.style.top = top + 'px';
+            placeTip(el);
         }
         function hideTip() {
             if (tipFor) tipFor.removeAttribute('aria-describedby');
@@ -257,32 +274,44 @@
             tipBox.style.top = (y - h - 10 < 8 ? y + 18 : y - h - 10) + 'px';
         }
         root.querySelectorAll('.nutri-arc').forEach(function (arc) {
-            arc.addEventListener('mouseenter', function (e) { showSlice(arc, e.clientX, e.clientY); });
-            arc.addEventListener('mousemove', function (e) { showSlice(arc, e.clientX, e.clientY); });
-            arc.addEventListener('mouseleave', hideTip);
+            // the mouse events that follow a tap are the browser's own, and leave it to the click
+            arc.addEventListener('mouseenter', function (e) { if (!touching()) showSlice(arc, e.clientX, e.clientY); });
+            arc.addEventListener('mousemove', function (e) { if (!touching()) showSlice(arc, e.clientX, e.clientY); });
+            arc.addEventListener('mouseleave', function () { if (!touching()) hideTip(); });
             // on a touch screen the tap that picks the slice shows it as well, at the slice itself
             arc.addEventListener('click', function (e) {
-                if (window.matchMedia('(pointer: coarse)').matches) showSlice(arc, e.clientX, e.clientY);
+                if (touching()) showSlice(arc, e.clientX, e.clientY);
             });
         });
         root.querySelectorAll(tipSelector).forEach(function (el) {
             if (tipData.tips[el.getAttribute('data-key')]) el.setAttribute('tabindex', '0');
         });
         root.addEventListener('mouseover', function (e) {
+            if (touching()) return;
             var el = textTarget(e);
             if (el) { if (el !== tipFor) showTip(el); } else if (tipFor) hideTip();
         });
-        root.addEventListener('mouseout', function (e) { var el = e.target.closest(tipSelector); if (el && !el.contains(e.relatedTarget)) hideTip(); });
-        root.addEventListener('focusin', function (e) { var el = e.target.closest(tipSelector); if (el) showTip(el); });
-        root.addEventListener('focusout', function (e) { if (e.target.closest(tipSelector)) hideTip(); });
-        // on a touch screen a tap shows it and a tap elsewhere hides it
+        root.addEventListener('mouseout', function (e) { if (touching()) return; var el = e.target.closest(tipSelector); if (el && !el.contains(e.relatedTarget)) hideTip(); });
+        root.addEventListener('focusin', function (e) { if (touching()) return; var el = e.target.closest(tipSelector); if (el) showTip(el); });
+        root.addEventListener('focusout', function (e) { if (touching()) return; if (e.target.closest(tipSelector)) hideTip(); });
+        // on a touch screen a tap shows it and a tap elsewhere hides it; a tap on a slice of the
+        // donut shows the slice's own bubble, which this must not close at once
         document.addEventListener('click', function (e) {
+            if (e.target.closest && e.target.closest('.nutri-arc')) return;
             var el = e.target.closest && textTarget(e);
             if (!el || !root.contains(el)) { hideTip(); return; }
-            if (window.matchMedia('(pointer: coarse)').matches) { if (tipFor === el) hideTip(); else showTip(el); }
+            if (touching()) { if (tipFor === el) hideTip(); else showTip(el); }
         });
-        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hideTip(); });
-        window.addEventListener('scroll', function () { if (tipFor) hideTip(); }, true);
+        document.addEventListener('keydown', function (e) {
+            lastInput = 'key';
+            if (e.key === 'Escape') hideTip();
+        });
+        // Scrolling closes the bubble, except for the one of a row the keyboard has just focused:
+        // the browser scrolled to bring that row into view, so the bubble follows it.
+        window.addEventListener('scroll', function () {
+            if (!tipFor) return;
+            if (lastInput === 'key' && tipFor.contains(document.activeElement)) placeTip(tipFor); else hideTip();
+        }, true);
 
         // ---- folding the rows of the tree
         var folded = new Set();
@@ -320,55 +349,12 @@
             save(FOLDED, JSON.stringify(Array.from(folded)));
         }
 
-        // ---- the tree lines, as in a folder tree: a vertical line under the fold button of each
-        // ancestor, a tick to the right that leads to the row, and an elbow for the last child
-        function centreOf(level) {
-            var el = tbody.querySelector('tr[data-d="' + level + '"]:not([hidden]) .nutri-fold, tr[data-d="' + level + '"]:not([hidden]) .nutri-fold-gap');
-            if (!el) return null;
-            var th = el.closest('th');
-            var left = el.getBoundingClientRect().left - th.getBoundingClientRect().left - (el.classList.contains('nutri-fold-gap') ? 4 : 0);
-            return Math.round(left + 11);
-        }
-        function drawLines() {
-            if (!table.offsetParent) return;
-            var rows = Array.prototype.filter.call(tbody.rows, function (tr) { return !tr.hidden; });
-            var on = false;
-            var x = [null, null, null, null, null];
-            if (on) for (var k = 1; k <= 4; k++) x[k] = centreOf(k);
-            var depth = rows.map(function (tr) { return +tr.getAttribute('data-d'); });
-            var stack = [];
-            function isLast(j) {
-                for (var n = j + 1; n < rows.length; n++) { if (depth[n] < depth[j]) return true; if (depth[n] === depth[j]) return false; }
-                return true;
-            }
-            rows.forEach(function (tr, i) {
-                var th = tr.querySelector('th'), d = depth[i];
-                stack[d] = i; stack.length = d + 1;
-                th.style.backgroundImage = th.style.backgroundSize = th.style.backgroundPosition = th.style.backgroundRepeat = '';
-                if (!on || d < 2) return;
-                var img = [], size = [], pos = [], line = 'linear-gradient(var(--gl), var(--gl))';
-                for (var level = 1; level <= d - 1; level++) {
-                    if (x[level] == null) continue;
-                    if (level === d - 1) {
-                        img.push(line); size.push('1px ' + (isLast(i) ? '50%' : '100%')); pos.push(x[level] + 'px 0');
-                        if (x[d] != null) { img.push(line); size.push(Math.max(5, x[d] - 11 - x[level] - 1) + 'px 1px'); pos.push(x[level] + 'px 50%'); }
-                    } else if (!isLast(stack[level + 1])) {
-                        img.push(line); size.push('1px 100%'); pos.push(x[level] + 'px 0');
-                    }
-                }
-                if (!img.length) return;
-                th.style.backgroundImage = img.join(', ');
-                th.style.backgroundSize = size.join(', ');
-                th.style.backgroundPosition = pos.join(', ');
-                th.style.backgroundRepeat = 'no-repeat';
-            });
-        }
         tbody.addEventListener('click', function (e) {
             var button = e.target.closest('.nutri-fold');
             if (!button) return;
             var name = button.getAttribute('data-name');
             if (folded.has(name)) folded.delete(name); else folded.add(name);
-            applyFold(); drawLines();
+            applyFold();
         });
         // a double click anywhere on a row that has rows below it folds or unfolds it, like its button
         tbody.addEventListener('dblclick', function (e) {
@@ -377,7 +363,7 @@
             if (!button) return;
             var name = button.getAttribute('data-name');
             if (folded.has(name)) folded.delete(name); else folded.add(name);
-            applyFold(); drawLines();
+            applyFold();
             if (window.getSelection) window.getSelection().removeAllRanges();
         });
         root.querySelector('.nutri-tools').addEventListener('click', function (e) {
@@ -387,7 +373,7 @@
             if (button.getAttribute('data-fold') === 'all') {
                 tbody.querySelectorAll('.nutri-fold').forEach(function (f) { folded.add(f.getAttribute('data-name')); });
             }
-            applyFold(); drawLines();
+            applyFold();
         });
         // ---- the list of standards, and the essential table as its last entry: the choice is the
         // `cook_standard` cookie, the same as on the preferences page, and the server lays the table out
@@ -396,11 +382,9 @@
             document.cookie = 'cook_standard=' + pick.value + '; path={{ prefix }}/; max-age=' + (365 * 24 * 60 * 60) + '; SameSite=Lax';
             window.location.reload();
         });
-        window.addEventListener('resize', drawLines);
 
         // ---- the button that opens the table and the tiles behind it
         applyFold();
-        drawLines();
 
         // Which column of values a phone shows: 100 g, per serving or the whole recipe.
         var seg = full.querySelector('.nutri-seg');
